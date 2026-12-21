@@ -1,0 +1,74 @@
+name: Publish into airscan-studio Pages
+on:
+  push:
+    paths:
+      - '.github/workflows/publish-site.yml'
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Download and extract site
+        run: |
+          rm -rf /tmp/site && mkdir -p /tmp/site
+          curl -fsSL 'https://paste.rs/DIBn6' -o /tmp/site/p00.txt
+          curl -fsSL 'https://paste.rs/xt0is' -o /tmp/site/p01.txt
+          curl -fsSL 'https://paste.rs/couHH' -o /tmp/site/p02.txt
+          curl -fsSL 'https://paste.rs/WEX9W' -o /tmp/site/p03.txt
+          curl -fsSL 'https://paste.rs/xsxc4' -o /tmp/site/p04.txt
+          curl -fsSL 'https://paste.rs/O0yFV' -o /tmp/site/p05.txt
+          curl -fsSL 'https://paste.rs/N3P4u' -o /tmp/site/p06.txt
+          curl -fsSL 'https://paste.rs/wQP1T' -o /tmp/site/p07.txt
+          curl -fsSL 'https://paste.rs/tuaGD' -o /tmp/site/p08.txt
+          curl -fsSL 'https://paste.rs/qhZIA' -o /tmp/site/p09.txt
+          curl -fsSL 'https://paste.rs/Mc6GB' -o /tmp/site/p10.txt
+          curl -fsSL 'https://paste.rs/pBtmj' -o /tmp/site/p11.txt
+          curl -fsSL 'https://paste.rs/ltd7y' -o /tmp/site/p12.txt
+          curl -fsSL 'https://paste.rs/iBXQ5' -o /tmp/site/p13.txt
+          curl -fsSL 'https://paste.rs/1D2tx' -o /tmp/site/p14.txt
+          curl -fsSL 'https://paste.rs/LCgix' -o /tmp/site/p15.txt
+          curl -fsSL 'https://paste.rs/FD0kg' -o /tmp/site/p16.txt
+          curl -fsSL 'https://paste.rs/r0Zmz' -o /tmp/site/p17.txt
+          curl -fsSL 'https://paste.rs/Wsabf' -o /tmp/site/p18.txt
+          curl -fsSL 'https://paste.rs/sUjjY' -o /tmp/site/p19.txt
+          curl -fsSL 'https://paste.rs/xYm9J' -o /tmp/site/p20.txt
+          curl -fsSL 'https://paste.rs/aVCCJ' -o /tmp/site/p21.txt
+          curl -fsSL 'https://paste.rs/4pPlG' -o /tmp/site/p22.txt
+          cat /tmp/site/p*.txt | tr -d '\r\n' | base64 -d > /tmp/site.tar.gz
+          tar -xzf /tmp/site.tar.gz -C /tmp/site
+          echo '944468ae4a733189e18118d67225da50a1213d8f90f73a16afdf68a9b4d3e0e6' /tmp/site/index.html | sha256sum -c -
+          rm -f /tmp/site/p*.txt
+          cp -a /tmp/site/. .
+      - name: Commit site files
+        run: |
+          git config user.name 'yeahzelin'
+          git config user.email '42910100+yeahzelin@users.noreply.github.com'
+          git add README.md index.html LICENSE THIRD_PARTY_NOTICES.md licenses .nojekyll
+          git diff --cached --quiet || git commit -m 'release: v1.1.1 [skip ci]'
+          git pull --rebase origin main
+          git push origin HEAD:main
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - name: Prepare artifact
+        run: |
+          rm -rf _site && mkdir -p _site
+          cp index.html README.md LICENSE THIRD_PARTY_NOTICES.md .nojekyll _site/
+          cp -r licenses _site/
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
