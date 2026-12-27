@@ -1,0 +1,66 @@
+name: Release v1.2.0
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v1-2-0.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch and verify index.html
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, hashlib, re, urllib.request
+          url = base64.b64decode('aHR0cHM6Ly91Y25sa25mZmRnNW0uZG91YmFvLmxpbmsvYXBwL2FwcF8xN21jMWJzOWdiOQ==').decode()
+          req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+          raw = urllib.request.urlopen(req, timeout=120).read()
+          raw = re.sub(rb' data-inspector-id="[^"]*"', b'', raw)
+          m = re.search(rb'<head>.*?(?=<meta charset="utf-8">\n)', raw, re.S)
+          assert m, 'platform head injection not found'
+          clean = raw[:m.start()] + b'<head>\n' + raw[m.end():]
+          expect = '43eb4bb009ecbec27a4608361a040806e84ec03e506070111431aeeb4776e2a8'
+          got = hashlib.sha256(clean).hexdigest()
+          print('downloaded', len(raw), 'clean', len(clean), 'sha256', got)
+          assert got == expect, f'sha mismatch: {got}'
+          open('index.html', 'wb').write(clean)
+          PY
+
+      - name: Commit release files
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html
+          git rm .github/workflows/release-v1-2-0.yml
+          git commit -m "Release v1.2.0 [skip ci]"
+          git push origin HEAD:main
+
+      - name: Create tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git tag v1.2.0
+          git push origin refs/tags/v1.2.0
+          gh release create v1.2.0 index.html \
+            --title "v1.2.0" \
+            --notes "光桥 AirScan Studio v1.2.0
+
+- 新增 Cimbar Bm 720×1024 竖幅码型并设为默认，保留 Bm 1024×720 宽幅可选；低分辨率适配仍默认 Bu
+- 选择 B 1024² 时显示 4K 视频流前提提示
+- 恢复浏览器默认摄像头视频流，提升手机端流畅度
+- 切换 Cimbar 码型后继续传输当前文件
+- 桌面端发送框随码型比例自适应，修复单码二维码裁剪
+- 新增鼠标滚轮 / 双指缩放与双击复位"
