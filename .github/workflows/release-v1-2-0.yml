@@ -56,11 +56,4 @@ jobs:
           git push origin refs/tags/v1.2.0
           gh release create v1.2.0 index.html \
             --title "v1.2.0" \
-            --notes "光桥 AirScan Studio v1.2.0
-
-- 新增 Cimbar Bm 720×1024 竖幅码型并设为默认，保留 Bm 1024×720 宽幅可选；低分辨率适配仍默认 Bu
-- 选择 B 1024² 时显示 4K 视频流前提提示
-- 恢复浏览器默认摄像头视频流，提升手机端流畅度
-- 切换 Cimbar 码型后继续传输当前文件
-- 桌面端发送框随码型比例自适应，修复单码二维码裁剪
-- 新增鼠标滚轮 / 双指缩放与双击复位"
+            --notes "光桥 AirScan Studio v1.2.0：新增 Cimbar Bm 720×1024 竖幅默认码型与 B 1024² 4K 视频流提示；恢复浏览器默认摄像头视频流；切换码型后续传当前文件；桌面端发送框自适应与码面缩放修复。"
