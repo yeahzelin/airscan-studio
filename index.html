@@ -936,7 +936,7 @@ select{
 </main>
 
 <footer class="site-footer">
-  <div class="left"><span>光桥 AirScan Studio</span><span class="sep">/</span><span id="appVersion">v1.3.0</span></div>
+  <div class="left"><span>光桥 AirScan Studio</span><span class="sep">/</span><span id="appVersion">v1.3.1</span></div>
   <div id="buildTag">build 2026-12-27</div>
 </footer>
 
@@ -3347,6 +3347,17 @@ var qrcode = function() {
 //# sourceMappingURL=/sm/261261d91f249d4079ae119cfa50f739467d90fc365078a671172e0f499e862a.map</script>
 <script>
 (function(){
+/* Cimbar 的 Emscripten GLFW glue 在 window capture 阶段全局拦截 Backspace/Tab；
+   这里先注册同阶段监听，在可编辑控件内阻止它继续传播，保留浏览器默认编辑行为 */
+window.addEventListener('keydown', function (e) {
+  if (e.key !== 'Backspace' && e.key !== 'Tab') return;
+  var t = e.target;
+  if (!t || t.nodeType !== 1) return;
+  var tag = t.tagName;
+  if (t.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    e.stopImmediatePropagation();
+  }
+}, true);
 /* ==========================================================================
    光桥 AirScan Studio — core
    v1.0 顺序二维码 / v1.0+ 喷泉二维码 / v1.1 libcimbar 三引擎整合
@@ -3715,16 +3726,9 @@ function promptInstall() {
   } catch (e) { openInstallHelp(); }
   updateInstallButton();
 }
-var RELEASE_SHARE_URL = 'https://yeahzelin.github.io/airscan-studio/';
 function currentShareUrl() {
-  try {
-    var u = new URL(location.href);
-    if (u.protocol === 'file:' || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname)) {
-      u.hash = '';
-      return u.href;
-    }
-    return RELEASE_SHARE_URL;
-  } catch (e) { return RELEASE_SHARE_URL; }
+  try { return new URL(location.href).href; }
+  catch (e) { return String(location.href || ''); }
 }
 function renderShareQr() {
   var url = currentShareUrl();
@@ -3787,6 +3791,14 @@ function setupInstall() {
   $('modalInstall').addEventListener('click', function (e) { if (e.target === this) this.hidden = true; });
   if ($('copyShareUrl')) $('copyShareUrl').addEventListener('click', copyShareUrl);
   $('btnGuideInstall').addEventListener('click', openInstallHelp);
+  window.addEventListener('hashchange', function () {
+    var m = $('modalInstall');
+    if (m && !m.hidden) renderShareQr();
+  });
+  window.addEventListener('popstate', function () {
+    var m = $('modalInstall');
+    if (m && !m.hidden) renderShareQr();
+  });
   updateInstallButton();
   if (window.matchMedia) {
     try { window.matchMedia('(display-mode: standalone)').addEventListener('change', updateInstallButton); } catch (e) { }
