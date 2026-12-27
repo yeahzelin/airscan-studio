@@ -314,7 +314,7 @@ select{
 #camWrap .crosshair.bl{left:10px; bottom:10px; border-left-width:2px; border-bottom-width:2px; border-bottom-left-radius:6px}
 #camWrap .crosshair.br{right:10px; bottom:10px; border-right-width:2px; border-bottom-width:2px; border-bottom-right-radius:6px}
 #camWrap.idle .crosshair{display:none}
-.recv-engine{display:grid; grid-template-columns:1fr 1fr; gap:7px; margin-bottom:11px}
+.recv-engine{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; margin-bottom:11px}
 .recv-engine button{border:1px solid var(--line); background:var(--paper-2); border-radius:13px; padding:10px 8px; text-align:left; transition:.18s}
 .recv-engine button b{display:block; font-size:13px; font-weight:850}
 .recv-engine button small{display:block; font-size:11px; color:var(--mut); margin-top:1px}
@@ -663,6 +663,9 @@ select{
             <label class="switch" title="降低码面密度与帧率，适配低分辨率镜头">
               <input type="checkbox" id="lowResToggle"><span class="track"></span><span>低分辨率适配</span>
             </label>
+            <label class="switch" title="按内容大小自动选择更易识别的码型">
+              <input type="checkbox" id="autoModeToggle"><span class="track"></span><span>按内容自动选码</span>
+            </label>
           </div>
         </div>
 
@@ -783,7 +786,8 @@ select{
             <div><h2 class="card-title">接收设置</h2></div>
           </div>
           <div class="recv-engine" id="recvEngineSeg">
-            <button data-rengine="cimbar" class="active" type="button"><b>Cimbar 矩阵码</b></button>
+            <button data-rengine="auto" class="active" type="button"><b>自动识别</b></button>
+            <button data-rengine="cimbar" type="button"><b>Cimbar</b></button>
             <button data-rengine="qr" type="button"><b>二维码</b></button>
           </div>
           <div class="settings-group" id="recvCimbarSettings">
@@ -932,8 +936,8 @@ select{
 </main>
 
 <footer class="site-footer">
-  <div class="left"><span>光桥 AirScan Studio</span><span class="sep">/</span><span id="appVersion">v1.2.0</span></div>
-  <div id="buildTag">build 2026-12-22</div>
+  <div class="left"><span>光桥 AirScan Studio</span><span class="sep">/</span><span id="appVersion">v1.3.0</span></div>
+  <div id="buildTag">build 2026-12-27</div>
 </footer>
 
 <!-- ==================== 设备预检 ==================== -->
@@ -3467,9 +3471,10 @@ if (VALID_CIMBAR_MODES.indexOf(savedCimbarMode) < 0) savedCimbarMode = lowResPre
 var state = {
   tab: 'send',
   engine: storeGet('luma.engine', 'cimbar'),
-  recvEngine: storeGet('luma.recvEngine', 'cimbar'),
+  recvEngine: storeGet('luma.recvEngineV2', 'auto'),
   recvTouched: false,
   lowRes: lowResPref,
+  autoMode: storeGet('luma.autoMode', '1') === '1',
   cimbarMode: savedCimbarMode,
   cimbarFps: clamp(parseInt(storeGet('luma.cimbarFps', '15'), 10) || 15, 5, 20),
   recvMode: parseInt(storeGet('luma.recvMode', '0'), 10) || 0,
@@ -3479,6 +3484,7 @@ var state = {
   classicFps: clamp(parseInt(storeGet('luma.classicFps', '8'), 10) || 8, 2, 20),
   classicChunk: clamp(parseInt(storeGet('luma.classicChunk', '350'), 10) || 350, 200, 700),
   activeRecv: null,
+  autoRecvLock: '',
   lastReceived: null,
   installPrompt: null,
   sendPausedByTab: false,
@@ -3487,15 +3493,16 @@ var state = {
   lensId: storeGet('luma.lensId', '')
 };
 if (['cimbar', 'fountain', 'classic'].indexOf(state.engine) < 0) state.engine = 'cimbar';
-if (['cimbar', 'qr'].indexOf(state.recvEngine) < 0) state.recvEngine = 'cimbar';
+if (['auto', 'cimbar', 'qr'].indexOf(state.recvEngine) < 0) state.recvEngine = 'auto';
 if (!MODE_NAME[state.cimbarMode]) state.cimbarMode = state.lowRes ? 66 : PORTRAIT_BM_MODE;
 if (![0, 66, 68, 67, 167, 4].includes(state.recvMode)) state.recvMode = 0;
 if ([140, 220, 300].indexOf(state.qrChunk) < 0) state.qrChunk = 220;
 
 function savePrefs() {
   storeSet('luma.engine', state.engine);
-  storeSet('luma.recvEngine', state.recvEngine);
+  storeSet('luma.recvEngineV2', state.recvEngine);
   storeSet('luma.lowRes', state.lowRes ? '1' : '0');
+  storeSet('luma.autoMode', state.autoMode ? '1' : '0');
   storeSet('luma.cimbarModeV2', state.cimbarMode);
   storeSet('luma.cimbarFps', state.cimbarFps);
   storeSet('luma.recvMode', state.recvMode);
@@ -4445,7 +4452,7 @@ var CimbarReceiver = (function () {
   var sourceKind = 'camera';
   var chunks = [], fileName = '', expected = 0, received = 0, transferring = false;
   var progressFrac = 0, rateSamples = [], transferStartedAt = 0, RATE_WINDOW = 3000;
-  var lastFile = null, statusLock = false, stoppedFlag = false, lastError = '';
+  var lastFile = null, statusLock = false, stoppedFlag = false, lastError = '', scanningEnabled = true;
   var dbg = { bytes: 0, bytesLen: 0, progress: [], starts: 0, chunks: 0, ends: 0, misses: 0, drops: 0 };
 
   function ensureWorkers() {
@@ -4468,6 +4475,7 @@ var CimbarReceiver = (function () {
   }
 
   function statsText(extra) {
+    if (state.activeRecv === 'auto' && state.autoRecvLock === 'qr') return;
     var hasProgress = transferring || progressFrac > 0;
     var doneState = statusLock && lastFile;
     if (doneState) {
@@ -4491,7 +4499,7 @@ var CimbarReceiver = (function () {
     if (!transferring && progressFrac >= 0.999) parts.push('<span class="warn">正在重组并解压…</span>');
     if (CamStage.isRunning()) {
       if (!hasProgress) {
-        parts.push(scanReady < SCAN_WORKERS ? '解码引擎加载中…' : '正在扫描');
+        parts.push(scanReady < SCAN_WORKERS ? '解码引擎加载中…' : (state.activeRecv === 'auto' && !state.autoRecvLock ? '正在自动识别码型' : '正在扫描'));
       }
     }
     if (extra) parts.push(extra);
@@ -4499,7 +4507,7 @@ var CimbarReceiver = (function () {
   }
 
   function feedFrame(pixels, format, width, height) {
-    if (!scanWorkers.length) return false;
+    if (!scanWorkers.length || !scanningEnabled) return false;
     if (inflight >= 3) return false;
     var mode = state.recvMode ? state.recvMode : (lockedMode || SCAN_MODES[(cycleIdx++) % SCAN_MODES.length]);
     inflight++; frames++;
@@ -4511,18 +4519,25 @@ var CimbarReceiver = (function () {
     if (!d) return;
     if (d.type === 'ready') {
       scanReady++;
-      if (state.activeRecv === 'cimbar') statsText();
+      if (state.activeRecv === 'cimbar' || state.activeRecv === 'auto') statsText();
       return;
     }
     inflight = Math.max(0, inflight - 1);
+    if (state.activeRecv === 'auto' && state.autoRecvLock === 'qr') return;
     if (d.type === 'bytes') {
       dbg.bytes++; flashHit();
       dbg.bytesLen += d.buff.length;
       if (d.size && !expected) expected = d.size;
+      if (state.activeRecv === 'auto' && state.autoRecvLock !== 'cimbar') {
+        state.autoRecvLock = 'cimbar';
+        if (QrReceiver && QrReceiver.pauseAuto) QrReceiver.pauseAuto();
+        updateAutoRecvBadge('cimbar', d.mode || lockedMode);
+      }
       if (!lockedMode) {
         lockedMode = d.mode;
         if (sinkWorker) sinkWorker.postMessage({ type: 'mode', mode: nativeCimbarMode(lockedMode) });
         statsText('<span class="ok">已锁定码型 ' + MODE_NAME[lockedMode] + '</span>');
+        updateAutoRecvBadge('cimbar', lockedMode);
       }
       if (d.mode && d.mode !== lockedMode) return;
       if (sinkWorker) sinkWorker.postMessage({ type: 'bytes', mode: nativeCimbarMode(d.mode), buff: d.buff }, [d.buff.buffer]);
@@ -4593,12 +4608,12 @@ var CimbarReceiver = (function () {
     stoppedFlag = false; lastFile = null; statusLock = false; hideResult();
     chunks = []; fileName = ''; expected = 0; received = 0; transferring = false;
     lockedMode = 0; cycleIdx = 0; frames = 0; inflight = 0; progressFrac = 0;
-    rateSamples = []; transferStartedAt = 0; lastError = '';
+    rateSamples = []; transferStartedAt = 0; lastError = ''; scanningEnabled = true;
     var bars = $('bars'); if (bars) bars.innerHTML = '';
     if (sinkWorker) sinkWorker.postMessage({ type: 'reset' });
   }
   function onStageFrame(drawn, isFullFrame) {
-    if (!CimbarReceiver.isActive()) return;
+    if (!CimbarReceiver.isActive() || !scanningEnabled) return;
     var video = $('cam');
     if (isFullFrame && typeof VideoFrame !== 'undefined' && video.videoWidth <= 1920 && video.videoHeight <= 1920) {
       var vf = null;
@@ -4623,7 +4638,7 @@ var CimbarReceiver = (function () {
     feedFrame(copy, 'RGBA', camView.width, camView.height);
   }
   function onStreamEnded() {
-    if (state.activeRecv === 'cimbar') stopRecv({ silent: false, message: '<span class="warn">视频源已结束</span>' });
+    if (state.activeRecv === 'cimbar' || state.activeRecv === 'auto') stopRecv({ silent: false, message: '<span class="warn">视频源已结束</span>' });
   }
   var api = {
     ensureWorkers: ensureWorkers,
@@ -4646,7 +4661,10 @@ var CimbarReceiver = (function () {
       });
     },
     stop: function () { CamStage.stop(true); },
-    isActive: function () { return state.activeRecv === 'cimbar' && CamStage.isRunning(); },
+    pauseScanning: function () { scanningEnabled = false; },
+    resumeScanning: function () { scanningEnabled = true; },
+    lockedMode: function () { return lockedMode; },
+    isActive: function () { return (state.activeRecv === 'cimbar' || state.activeRecv === 'auto') && CamStage.isRunning(); },
     feedFrame: feedFrame,
     decodeImage: function (pixels, width, height, mode) {
       ensureWorkers();
@@ -4667,7 +4685,7 @@ var CimbarReceiver = (function () {
 
 /* 每秒刷新一次速率，让丢帧时速率也能掉下来 */
 setInterval(function () {
-  if (state.activeRecv === 'cimbar' && CamStage.isRunning()) CimbarReceiver.refreshStatus();
+  if ((state.activeRecv === 'cimbar' || (state.activeRecv === 'auto' && state.autoRecvLock !== 'qr')) && CamStage.isRunning()) CimbarReceiver.refreshStatus();
 }, 1000);
 
 /* ==========================================================================
@@ -4680,6 +4698,84 @@ var stageZoom = 1;
 var lastStageKey = '';
 function clearSendSource() { sendSource = null; sendDispatchSeq++; }
 var ENGINE_LABEL = { cimbar: 'Cimbar 矩阵码', fountain: '喷泉二维码', classic: '顺序二维码' };
+var AUTO_CLASSIC_TARGET = 300;
+var AUTO_FOUNTAIN_MAX = 4 * 1024;
+var AUTO_BU_MAX = 128 * 1024;
+function autoClassicLimit() { return state.lowRes ? 200 : AUTO_CLASSIC_TARGET; }
+function pickAutoMode(size) {
+  var n = Math.max(0, Number(size) || 0);
+  if (n <= autoClassicLimit()) return { engine: 'classic', chunk: autoClassicLimit(), fps: 6 };
+  if (n <= AUTO_FOUNTAIN_MAX) return { engine: 'fountain', layout: 'one', chunk: 140, fps: 6 };
+  if (n <= AUTO_BU_MAX) return { engine: 'cimbar', mode: 66, fps: 8 };
+  return { engine: 'cimbar', mode: state.lowRes ? 66 : PORTRAIT_BM_MODE, fps: state.lowRes ? 8 : 15 };
+}
+function autoPickLabel(pick) {
+  if (!pick) return '';
+  if (pick.engine === 'classic') return '顺序二维码';
+  if (pick.engine === 'fountain') return '喷泉二维码 · 单码大字';
+  if (pick.mode === 66) return 'Cimbar Bu';
+  return 'Cimbar ' + (MODE_NAME[pick.mode] || 'Bm');
+}
+function applyAutoModeForSize(size) {
+  if (!state.autoMode) return null;
+  var pick = pickAutoMode(size);
+  var changed = state.engine !== pick.engine;
+  if (pick.engine === 'cimbar') {
+    if (state.cimbarMode !== pick.mode || state.cimbarFps !== pick.fps) changed = true;
+    state.engine = 'cimbar';
+    state.cimbarMode = pick.mode;
+    state.cimbarFps = pick.fps;
+    $('selMode').value = String(state.cimbarMode);
+    $('rngFps').value = String(state.cimbarFps); $('fpsVal').textContent = state.cimbarFps;
+    if (CIMBAR.ready) { CimbarSender.setMode(state.cimbarMode); CimbarSender.setFPS(state.cimbarFps); }
+  } else if (pick.engine === 'fountain') {
+    if (state.qrLayout !== pick.layout || state.qrChunk !== pick.chunk || state.qrFps !== pick.fps) changed = true;
+    state.engine = 'fountain';
+    state.qrLayout = pick.layout; state.qrChunk = pick.chunk; state.qrFps = pick.fps;
+    syncQrControlsFromState();
+  } else {
+    if (state.classicChunk !== pick.chunk || state.classicFps !== pick.fps) changed = true;
+    state.engine = 'classic';
+    state.classicChunk = pick.chunk; state.classicFps = pick.fps;
+    syncQrControlsFromState();
+  }
+  if (changed) {
+    savePrefs();
+    resetStageZoom();
+    updateEngineUI();
+  }
+  return pick;
+}
+function setAutoMode(on, apply) {
+  on = !!on;
+  state.autoMode = on;
+  var el = $('autoModeToggle');
+  if (el) el.checked = on;
+  savePrefs();
+  if (on && apply) {
+    var src = sendSource && sendSource.file;
+    if (src && isSendActive()) {
+      sendDispatchSeq++;
+      CimbarSender.reset(); QRSender.stop(true);
+      var pick = applyAutoModeForSize(src.size);
+      dispatchSendFile(src);
+      toast('自动选码：' + autoPickLabel(pick));
+      return;
+    }
+    var txt = $('txtInput');
+    if (txt && txt.value.trim()) {
+      var pick2 = applyAutoModeForSize(new TextEncoder().encode(txt.value).length);
+      updateEngineUI();
+      toast('自动选码：' + autoPickLabel(pick2));
+      return;
+    }
+    updateEngineUI();
+    toast('已开启按内容自动选码');
+  } else {
+    updateEngineUI();
+    if (!on) toast('已关闭自动选码，改为手动选择');
+  }
+}
 
 function layoutSendStage() {
   var dz = $('dropzone');
@@ -4741,6 +4837,9 @@ function isSendPaused() {
 function updateTxtInfo() {
   var txt = $('txtInput');
   $('txtInfo').textContent = txt.value.length;
+  if (state.autoMode && !isSendActive() && txt.value.trim()) {
+    applyAutoModeForSize(new TextEncoder().encode(txt.value).length);
+  }
   refreshSendReady();
 }
 function refreshSendReady() {
@@ -4817,7 +4916,7 @@ function updateEngineUI() {
     b.classList.toggle('active', on);
     b.setAttribute('aria-selected', on ? 'true' : 'false');
   });
-  $('engineBadge').textContent = eng === 'cimbar' ? 'Cimbar' : eng === 'fountain' ? '喷泉码' : '顺序码';
+  $('engineBadge').textContent = (state.autoMode ? '自动 · ' : '') + (eng === 'cimbar' ? 'Cimbar' : eng === 'fountain' ? '喷泉码' : '顺序码');
   $('setCimbar').hidden = eng !== 'cimbar';
   $('setFountain').hidden = eng !== 'fountain';
   $('setClassic').hidden = eng !== 'classic';
@@ -4835,7 +4934,16 @@ function updateEngineUI() {
   syncModeHints();
 }
 function setEngine(next) {
-  if (next === state.engine) return;
+  var wasAuto = state.autoMode;
+  if (wasAuto) {
+    state.autoMode = false;
+    var at = $('autoModeToggle'); if (at) at.checked = false;
+    savePrefs();
+  }
+  if (next === state.engine) {
+    if (wasAuto) { updateEngineUI(); toast('已关闭自动选码，改为手动选择'); }
+    return;
+  }
   if (!ENGINE_LABEL[next]) return;
   var src = sendSource && sendSource.file;
   if (src) {
@@ -4899,13 +5007,18 @@ function setLowRes(on, apply) {
       state.classicFps = on ? 5 : 8;
       syncQrControlsFromState();
     }
-    state.recvMode = on ? 66 : 0;
-    $('selRecvMode').value = String(state.recvMode);
-    if (state.activeRecv === 'cimbar' && CamStage.isRunning()) {
-      stopRecv({ silent: true });
-      setRecvStatus('<span class="warn">码型偏好已更新为 ' + (on ? 'Bu 小画幅' : '自动') + '，请重新开始扫描</span>');
+    if (state.recvEngine !== 'auto') {
+      state.recvMode = on ? 66 : 0;
+      $('selRecvMode').value = String(state.recvMode);
+      if (state.activeRecv === 'cimbar' && CamStage.isRunning()) {
+        stopRecv({ silent: true });
+        setRecvStatus('<span class="warn">码型偏好已更新为 ' + (on ? 'Bu 小画幅' : '自动') + '，请重新开始扫描</span>');
+      }
     }
-    if (wasActive && src) restartSrc = src;
+    if (wasActive && src) {
+      if (state.autoMode) applyAutoModeForSize(src.size);
+      restartSrc = src;
+    }
     else if (wasActive) toast('已应用低分辨率配置，请重新开始发送');
   }
   savePrefs();
@@ -5153,7 +5266,7 @@ var QRSender = (function () {
 var QrReceiver = (function () {
   var scanCanvas = document.createElement('canvas');
   var sctx = scanCanvas.getContext('2d', { willReadFrequently: true });
-  var timer = 0, step = 0, frames = 0, lastFrameSeq = -1;
+  var timer = 0, step = 0, frames = 0, lastFrameSeq = -1, paused = false;
   var session = null;
   var REGION_SEQ = [0, 1, 0, 2, 0, 3, 0, 4]; // 全幅与四个象限交替
 
@@ -5382,17 +5495,24 @@ var QrReceiver = (function () {
     } else {
       return false;
     }
+    if (state.activeRecv === 'auto' && state.autoRecvLock !== 'qr') {
+      state.autoRecvLock = 'qr';
+      if (CimbarReceiver && CimbarReceiver.pauseScanning) CimbarReceiver.pauseScanning();
+      updateAutoRecvBadge('qr');
+    }
     flashHit();
     return true;
   }
 
   function schedule(delay) {
     clearTimeout(timer);
+    if (paused) return;
     timer = setTimeout(scanOnce, delay);
   }
   function scanOnce() {
     timer = 0;
-    if (state.activeRecv !== 'qr' || !CamStage.isRunning()) return;
+    if (paused) return;
+    if ((state.activeRecv !== 'qr' && state.activeRecv !== 'auto') || !CamStage.isRunning()) return;
     var camView = CamStage.previewCanvas();
     if (!camView.width || !camView.height) { schedule(60); return; }
     var seq = CamStage.frameSeq();
@@ -5419,15 +5539,20 @@ var QrReceiver = (function () {
     try { img = sctx.getImageData(0, 0, dw, dh); } catch (e) { schedule(80); return; }
     var res = null;
     try { res = jsQR(img.data, dw, dh, { inversionAttempts: 'dontInvert' }); } catch (e2) { res = null; }
-    if (res && res.data) handleText(res.data);
-    if (state.activeRecv === 'qr' && CamStage.isRunning()) schedule(res ? 34 : 46);
+    if (res && res.data && !(state.activeRecv === 'auto' && state.autoRecvLock === 'cimbar')) handleText(res.data);
+    if ((state.activeRecv === 'qr' || state.activeRecv === 'auto') && CamStage.isRunning()) {
+      var autoScan = state.activeRecv === 'auto';
+      var qrLocked = autoScan && state.autoRecvLock === 'qr';
+      var delay = autoScan && !qrLocked ? (res ? 60 : 90) : (res ? 34 : 46);
+      if (!paused) schedule(delay);
+    }
   }
   function onEnded() {
-    if (state.activeRecv === 'qr') stopRecv({ silent: false, message: '<span class="warn">视频源已结束</span>' });
+    if (state.activeRecv === 'qr' || state.activeRecv === 'auto') stopRecv({ silent: false, message: '<span class="warn">视频源已结束</span>' });
   }
   var api = {
     start: function (kind) {
-      session = null; frames = 0; step = 0; lastFrameSeq = -1;
+      session = null; frames = 0; step = 0; lastFrameSeq = -1; paused = false;
       return CamStage.start(kind, null, onEnded).then(function (ok) {
         if (!ok) return false;
         if (state.activeRecv !== 'qr') { CamStage.stop(true); return false; }
@@ -5439,10 +5564,20 @@ var QrReceiver = (function () {
         return true;
       });
     },
-    stop: function () {
+    startAttached: function (kind) {
+      session = null; frames = 0; step = 0; lastFrameSeq = -1; paused = false;
+      schedule(30);
+      return true;
+    },
+    pauseAuto: function () {
+      paused = true;
       clearTimeout(timer); timer = 0;
     },
-    isActive: function () { return state.activeRecv === 'qr' && CamStage.isRunning(); },
+    stop: function () {
+      paused = false;
+      clearTimeout(timer); timer = 0;
+    },
+    isActive: function () { return (state.activeRecv === 'qr' || (state.activeRecv === 'auto' && state.autoRecvLock === 'qr')) && CamStage.isRunning(); },
     // 测试接口：直接喂一段二维码文本
     feedText: function (raw) { return handleText(raw); },
     scanOnce: scanOnce,
@@ -5474,22 +5609,43 @@ function updateRecvButtons() {
   if (sel) sel.disabled = recvStarting || (!!state.activeRecv && CamStage.kind() !== 'camera') || CamStage.facing() === 'user';
   if (!running) $('zoomLabel').textContent = '全幅';
 }
+function updateAutoRecvBadge(lock, mode) {
+  if (state.recvEngine !== 'auto') return;
+  var el = $('recvBadge'); if (!el) return;
+  var l = lock || state.autoRecvLock;
+  if (l === 'qr') {
+    el.textContent = '自动 · 二维码';
+  } else if (l === 'cimbar') {
+    var m = mode || (CimbarReceiver.lockedMode ? CimbarReceiver.lockedMode() : 0);
+    el.textContent = '自动 · Cimbar' + (m ? ' · ' + MODE_NAME[m] : '');
+  } else {
+    el.textContent = '自动识别';
+  }
+}
 function updateRecvEngineUI() {
   var eng = state.recvEngine;
   qsa('#recvEngineSeg button').forEach(function (b) {
     b.classList.toggle('active', b.getAttribute('data-rengine') === eng);
   });
   $('recvCimbarSettings').hidden = eng !== 'cimbar';
-  $('recvBadge').textContent = eng === 'cimbar'
-    ? 'Cimbar · ' + (state.recvMode ? '只用 ' + MODE_NAME[state.recvMode] : '自动')
-    : '二维码 · 自动识别';
-  $('recvHintBig').textContent = eng === 'cimbar' ? '等待启动扫描…' : '等待启动二维码扫描…';
-  $('recvHintSmall').textContent = eng === 'cimbar' ? '对准发送端屏幕' : '对准发送端二维码';
+  if (eng === 'auto') {
+    updateAutoRecvBadge();
+    $('recvHintBig').textContent = '等待启动扫描…';
+    $('recvHintSmall').textContent = '对准发送端屏幕或二维码';
+  } else if (eng === 'cimbar') {
+    $('recvBadge').textContent = 'Cimbar · ' + (state.recvMode ? '只用 ' + MODE_NAME[state.recvMode] : '自动');
+    $('recvHintBig').textContent = '等待启动扫描…';
+    $('recvHintSmall').textContent = '对准发送端屏幕';
+  } else {
+    $('recvBadge').textContent = '二维码 · 自动识别';
+    $('recvHintBig').textContent = '等待启动二维码扫描…';
+    $('recvHintSmall').textContent = '对准发送端二维码';
+  }
   updateRecvButtons();
   syncModeHints();
 }
 function setRecvEngine(eng, touched) {
-  if (eng !== 'cimbar' && eng !== 'qr') return;
+  if (eng !== 'auto' && eng !== 'cimbar' && eng !== 'qr') return;
   if (touched !== false) state.recvTouched = true;
   if (eng === state.recvEngine) { updateRecvEngineUI(); return; }
   if (state.activeRecv || recvStarting) {
@@ -5498,16 +5654,19 @@ function setRecvEngine(eng, touched) {
     setRecvStatus('接收引擎已切换，请重新启动扫描');
   }
   state.recvEngine = eng;
-  if (eng === 'cimbar' && CIMBAR.ready) { try { CimbarReceiver.ensureWorkers(); } catch (e) { } }
+  state.autoRecvLock = '';
+  if ((eng === 'cimbar' || eng === 'auto') && CIMBAR.ready) { try { CimbarReceiver.ensureWorkers(); } catch (e) { } }
   savePrefs();
   updateRecvEngineUI();
 }
 function startRecv(kind) {
   if (recvStarting || (state.activeRecv && CamStage.isRunning())) return;
   var eng = state.recvEngine;
+  var activeEng = eng === 'auto' ? 'auto' : eng;
   resetSharedRecv();
   recvStarting = true;
-  state.activeRecv = eng;
+  state.activeRecv = activeEng;
+  state.autoRecvLock = '';
   hideResult();
   if (kind === 'display') {
     setRecvStatus('<span class="warn">选择要捕获的屏幕或窗口…</span>');
@@ -5518,9 +5677,9 @@ function startRecv(kind) {
   }
   updateRecvButtons();
   function fail(err) {
-    recvStarting = false; state.activeRecv = null;
-    if (state.activeRecv === eng && CamStage.isRunning()) { /* noop */ }
+    recvStarting = false; state.activeRecv = null; state.autoRecvLock = '';
     setRecvDot('off'); setRecvTitle('等待启动扫描'); updateRecvButtons();
+    updateRecvEngineUI();
     setRecvStatus('<span class="err">' + (kind === 'display' ? '屏幕录制失败（取消也会到这里）：' : '摄像头启动失败：') +
       esc(err && err.message ? err.message : String(err)) + '</span>');
   }
@@ -5529,16 +5688,24 @@ function startRecv(kind) {
     updateRecvButtons();
     updateRecvEngineUI();
   }
-  if (eng === 'cimbar') {
+  if (eng === 'cimbar' || eng === 'auto') {
     ensureCimbar().then(function () {
-      if (state.activeRecv !== 'cimbar' || state.tab !== 'recv') {
-        if (state.activeRecv === 'cimbar') { recvStarting = false; state.activeRecv = null; updateRecvButtons(); }
+      if (state.activeRecv !== activeEng || state.tab !== 'recv') {
+        if (state.activeRecv === activeEng) { recvStarting = false; state.activeRecv = null; updateRecvButtons(); }
         return;
       }
       return CimbarReceiver.start(kind).then(function (ok) {
-        if (ok) onSuccess(); else fail(new Error('无法打开视频源'));
+        if (!ok) { fail(new Error('无法打开视频源')); return; }
+        if (state.activeRecv !== activeEng) { CimbarReceiver.stop(); return; }
+        if (eng === 'auto') {
+          QrReceiver.startAttached(kind);
+          setRecvTitle(kind === 'display' ? '屏幕录制扫描中' : '摄像头扫描中');
+          setRecvDot('live');
+          setRecvStatus('正在自动识别码型…');
+        }
+        onSuccess();
       }).catch(fail);
-    });
+    }).catch(fail);
   } else {
     QrReceiver.start(kind).then(function (ok) {
       if (ok) onSuccess(); else fail(new Error('无法打开视频源'));
@@ -5549,10 +5716,15 @@ function stopRecv(opts) {
   opts = opts || {};
   var was = state.activeRecv;
   recvStarting = false;
-  if (was === 'cimbar') CimbarReceiver.stop();
-  else if (was === 'qr') QrReceiver.stop();
-  else CamStage.stop(true);
+  if (was === 'cimbar' || was === 'auto') CimbarReceiver.stop();
+  if (was === 'qr' || was === 'auto') QrReceiver.stop();
+  if (!was) CamStage.stop(true);
   state.activeRecv = null;
+  if (was === 'auto') {
+    state.autoRecvLock = '';
+    CimbarReceiver.resumeScanning();
+    updateAutoRecvBadge('');
+  }
   setRecvDot('off');
   setRecvTitle('等待启动扫描');
   updateRecvButtons();
@@ -5562,10 +5734,15 @@ function completeReceive(info) {
   showResult(info);
   var was = state.activeRecv;
   recvStarting = false;
-  if (was === 'cimbar') CimbarReceiver.stop();
-  else if (was === 'qr') QrReceiver.stop();
-  else CamStage.stop(true);
+  if (was === 'cimbar' || was === 'auto') CimbarReceiver.stop();
+  if (was === 'qr' || was === 'auto') QrReceiver.stop();
+  if (!was) CamStage.stop(true);
   state.activeRecv = null;
+  if (was === 'auto') {
+    state.autoRecvLock = '';
+    CimbarReceiver.resumeScanning();
+    updateAutoRecvBadge('');
+  }
   setRecvDot('off');
   setRecvTitle('接收完成');
   updateRecvButtons();
@@ -5607,10 +5784,10 @@ function setTab(tab, opts) {
   qsa('.view').forEach(function (v) { v.classList.toggle('active', v.id === 'view-' + tab); });
   if (tab === 'recv') {
     if (!state.recvTouched && !state.activeRecv) {
-      state.recvEngine = state.engine === 'cimbar' ? 'cimbar' : 'qr';
+      state.recvEngine = 'auto';
       updateRecvEngineUI();
     }
-    if (state.recvEngine === 'cimbar' && CIMBAR.ready) {
+    if ((state.recvEngine === 'cimbar' || state.recvEngine === 'auto') && CIMBAR.ready) {
       try { CimbarReceiver.ensureWorkers(); } catch (e) { }
     }
     window.requestAnimationFrame(function () {
@@ -5689,27 +5866,36 @@ function dispatchSendFile(file) {
     });
   }
 }
+function dispatchNewSendContent(file, kind) {
+  if (!file) return;
+  sendDispatchSeq++;
+  CimbarSender.reset();
+  QRSender.stop(true);
+  sendSource = { file: file, kind: kind };
+  var pick = state.autoMode ? applyAutoModeForSize(file.size) : null;
+  if (state.engine === 'cimbar' && file.size > MAX_CIMBAR_BYTES) {
+    sendSource = null;
+    setSendStatus('<span class="err">文件 ' + fmtSize(file.size) + ' 超过 Cimbar 单次 33 MB 上限，请压缩或改用分卷。</span>');
+    return;
+  }
+  if (state.engine !== 'cimbar' && file.size > MAX_QR_BYTES) {
+    sendSource = null;
+    setSendStatus('<span class="err">文件 ' + fmtSize(file.size) + ' 超过二维码模式 16 MB 上限，请改用 Cimbar 矩阵码。</span>');
+    return;
+  }
+  dispatchSendFile(file);
+  if (pick) toast('自动选码：' + autoPickLabel(pick));
+}
 function startFromText() {
   var text = $('txtInput').value;
   if (!text || !text.trim()) return;
   var file = new File([new TextEncoder().encode(text)], '光桥文本-' + stampNow() + '.txt', { type: 'text/plain' });
-  sendSource = { file: file, kind: 'text' };
-  dispatchSendFile(file);
+  dispatchNewSendContent(file, 'text');
 }
 function startFromFile(file) {
   if (!file) return;
   if (file.size === 0) { toast('这个文件是空的'); return; }
-  if (state.engine === 'cimbar') {
-    if (file.size > MAX_CIMBAR_BYTES) {
-      setSendStatus('<span class="err">文件 ' + fmtSize(file.size) + ' 超过 Cimbar 单次 33 MB 上限，请压缩或改用分卷。</span>');
-      return;
-    }
-  } else if (file.size > MAX_QR_BYTES) {
-    setSendStatus('<span class="err">文件 ' + fmtSize(file.size) + ' 超过二维码模式 16 MB 上限，请改用 Cimbar 矩阵码。</span>');
-    return;
-  }
-  sendSource = { file: file, kind: 'file' };
-  dispatchSendFile(file);
+  dispatchNewSendContent(file, 'file');
 }
 
 function bindSendUI() {
@@ -5777,6 +5963,7 @@ function bindSendUI() {
     b.addEventListener('click', function () { setEngine(b.getAttribute('data-engine')); });
   });
   $('lowResToggle').addEventListener('change', function () { setLowRes(this.checked, true); });
+  $('autoModeToggle').addEventListener('change', function () { setAutoMode(this.checked, true); });
 
   $('rngFps').addEventListener('input', function () {
     state.cimbarFps = clamp(parseInt(this.value, 10) || 15, 5, 20);
@@ -5785,6 +5972,10 @@ function bindSendUI() {
     savePrefs();
   });
   $('selMode').addEventListener('change', function () {
+    if (state.autoMode) {
+      state.autoMode = false;
+      var at = $('autoModeToggle'); if (at) at.checked = false;
+    }
     var wasActive = isSendActive();
     var src = sendSource && sendSource.file;
     state.cimbarMode = parseInt(this.value, 10) || 167;
@@ -5963,6 +6154,9 @@ function bindRecvUI() {
     }
     state.recvMode = v;
     savePrefs(); updateRecvEngineUI();
+    if (state.recvEngine === 'auto' && CIMBAR.ready) {
+      try { CimbarReceiver.ensureWorkers(); } catch (e) { }
+    }
   });
   $('btnCam').addEventListener('click', function () { startRecv('camera'); });
   $('btnDisplay').addEventListener('click', function () { startRecv('display'); });
@@ -6485,6 +6679,8 @@ var Preflight = (function () {
     if (!r) { toast('请先完成一次编解码测试'); return; }
     // 停掉正在发送的内容，并清除选中的文件（预检应用属于重新配置发送端）
     clearSendSource();
+    state.autoMode = false;
+    $('autoModeToggle').checked = false;
     CimbarSender.reset(); QRSender.stop(true);
     state.lowRes = !!r.lowRes;
     $('lowResToggle').checked = state.lowRes;
@@ -6603,6 +6799,7 @@ function initApp() {
   setupInstall();
   // 控件回填
   $('lowResToggle').checked = state.lowRes;
+  $('autoModeToggle').checked = state.autoMode;
   $('selMode').value = String(state.cimbarMode);
   $('rngFps').value = String(state.cimbarFps); $('fpsVal').textContent = state.cimbarFps;
   $('selRecvMode').value = String(state.recvMode);
@@ -6632,13 +6829,13 @@ function initApp() {
   qsa('#mainTabs button').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-tab') === initial); });
   qsa('.view').forEach(function (v) { v.classList.toggle('active', v.id === 'view-' + initial); });
   if (initial === 'recv' && !state.recvTouched) {
-    state.recvEngine = state.engine === 'cimbar' ? 'cimbar' : 'qr';
+    state.recvEngine = 'auto';
     updateRecvEngineUI();
   }
   if (initial !== 'send') window.requestAnimationFrame(function () { CamStage.layout(); });
 
   // 预先加载 Cimbar WASM（首次加载约 1–3 秒）
-  if (state.engine === 'cimbar' || state.recvEngine === 'cimbar') {
+  if (state.engine === 'cimbar' || state.recvEngine === 'cimbar' || state.recvEngine === 'auto') {
     ensureCimbar();
   }
   // 页面关闭/切后台时停掉摄像头（下次手动重启）
