@@ -1,0 +1,63 @@
+name: Release v1.3.1
+on:
+  push:
+    paths:
+      - .github/workflows/release-v1-3-1.yml
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build release index.html from preview
+        run: |
+          python3 - <<'PY'
+          import urllib.request, re, hashlib
+          from pathlib import Path
+          url = "https://ucnlknffdg5m.doubao.link/app/app_17mc1bs9gb9"
+          req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+          with urllib.request.urlopen(req, timeout=120) as r:
+              s = r.read().decode("utf-8")
+          s = re.sub(r' data-inspector-id="[^"]*"', '', s)
+          s = re.sub(r'<head>.*?(?=<meta charset="utf-8">)', '<head>\n', s, flags=re.S)
+          assert 'data-inspector-id' not in s
+          assert 'doubao.link' not in s
+          h = hashlib.sha256(s.encode('utf-8')).hexdigest()
+          expected = '6b6f63922b9bc930717c951de385fafcd3126621422c3fd210824d28a7f94f38'
+          assert h == expected, f'hash mismatch: {h}'
+          Path('index.html').write_text(s, encoding='utf-8')
+          PY
+      - name: Commit release files
+        id: commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html
+          if git diff --cached --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git commit -m "release: v1.3.1"
+            git push
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Create tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --tags
+          if ! git rev-parse -q --verify refs/tags/v1.3.1 >/dev/null; then
+            git tag v1.3.1
+            git push origin v1.3.1
+          fi
+          if ! gh release view v1.3.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create v1.3.1 --repo "$GITHUB_REPOSITORY" --title "v1.3.1" --notes $'修复「安装 / 分享」弹窗：链接与二维码改为实时读取当前打开网址，不再写死 GitHub Pages。\n\n修复输入框 Backspace / Tab 被 Cimbar 键盘监听拦截的问题，恢复默认编辑与焦点切换。'
+          fi
+      - name: Remove temporary release workflow
+        run: |
+          git pull --rebase
+          git rm .github/workflows/release-v1-3-1.yml
+          git commit -m "chore: remove temporary release workflow"
+          git push
